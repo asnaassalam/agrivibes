@@ -1,0 +1,33 @@
+[project]
+name = "market-mcp"
+version = "0.1.0"
+description = "Weekly paddy market price lookups and guaranteed price checks by variety, served over MCP with FastMCP"
+readme = "README.md"
+authors = [
+    { name = "Asna Assalam"}
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastmcp>=4.1,<4.2",
+    "httpx>=0.28,<1",
+    "mcp>=2.2,<3",
+    "pydantic>=2.11,<3",
+    "python-dotenv>=1.2,<2",
+    "tzdata>=2025.2",
+]
+
+[project.scripts]
+market-mcp = "market_mcp:main"
+
+[dependency-groups]
+dev = [
+  "mypy>=1.17,<2",
+  "pytest>=8,<10",
+  "pytest-asyncio>=1,<2",
+  "ruff>=0.12,<1",
+  "uvicorn>=0.35,<1",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.1,<0.14.0"]
+build-backend = "uv_build"
