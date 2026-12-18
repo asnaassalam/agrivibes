@@ -19,6 +19,7 @@ def build_orchestrator(
     checkpointer: Checkpointer = None,
     store: BaseStore | None = None,
     guardrails=(),
+    market_agent=None
 ):
     """Builds the orchestrator: the one agent the farmer talks to.
 
@@ -37,14 +38,16 @@ def build_orchestrator(
             farmer can ask follow-up questions.
         store: Long-term memory shared by every thread. Holds each farmer's saved field.
         guardrails: Middleware that runs before the rest (Lesson 3): moderation, PII redaction, call limits.
-
+        market_agent: Built by build_market_agent, or None when the Market MCP server is unavailable.
+            when None, the market tool records the fixed unavailable message.
+  
     Returns:
         A compiled agent graph. Run it with `ainvoke`, a `thread_id` and a `FarmerContext`.
     """
     tools = [
         *pick_tools(fieldsat.tools, "list_fields"),
         save_requirements,
-        *make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, advisory_agent),
+        *make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, advisory_agent, market_agent),
     ]
     return create_agent(
         model,

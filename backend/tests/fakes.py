@@ -9,7 +9,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.vectorstores import InMemoryVectorStore
 from pydantic import Field
 
-from agrivibe.core.mcp import FieldSat, load_fieldsat
+from agrivibe.core.mcp import FieldSat, MarketMCP, load_fieldsat, load_market_mcp
 
 
 class FakeVectorStore(InMemoryVectorStore):
@@ -163,3 +163,61 @@ def fake_fieldsat() -> FastMCP:
 async def load_fake_fieldsat() -> FieldSat:
     """The fake server's tools and instructions, read by the app's own load_fieldsat."""
     return await load_fieldsat(fake_fieldsat())
+
+
+FAKE_MARKET_INSTRUCTIONS = (
+    "Read-only paddy price data for Sri Lanka. Both tools need a variety (Nadu or Samba). "
+    "Weeks are counted back from the latest week in the data, so always say which week a price is for."
+)
+
+# The same numbers as market-mcp's madeup_prices.csv, newest week first (weeks_ago 0 is the first row).
+MARKET_WEEKS = ["2026-12-07", "2026-11-30", "2026-11-23", "2026-11-16", "2026-11-09", "2026-11-02"]
+MARKET_PRICES = {
+    "nadu": {"name": "Nadu", "prices": [111.0, 110.0, 108.0, 107.0, 105.0, 104.0], "guaranteed": 120.0},
+    "samba": {"name": "Samba", "prices": [122.0, 120.0, 119.0, 117.0, 115.0, 114.0], "guaranteed": 130.0},
+}
+
+
+def fake_market() -> FastMCP:
+    """A stand-in for the market MCP server: the same two tools, the same output shape and error messages.
+
+    Like fake_fieldsat, it is reached in memory, so tests need no server process.
+    """
+    mcp = FastMCP("Market (test)", instructions=FAKE_MARKET_INSTRUCTIONS)
+
+    def find(variety: str) -> dict:
+        row = MARKET_PRICES.get(variety.strip().lower())
+        if row is None:
+            raise ToolError(
+                f"VARIETY_NOT_FOUND. No price data for '{variety}'. Available varieties: Nadu, Samba"
+            )
+        return row
+
+    @mcp.tool(name="get_market_price_context")
+    def get_market_price_context(variety: str, weeks_ago: int = 0) -> dict:
+        """Weekly farm-gate paddy price for one variety, in LKR per kg."""
+        row = find(variety)
+        if weeks_ago >= len(row["prices"]):
+            raise ToolError(
+                f"NO_DATA_FOR_WEEK: {row['name']} has {len(row['prices'])} weeks of data, so "
+                f"weeks_ago={weeks_ago} is not available. Use 0 to {len(row['prices']) - 1}."
+            )
+        return {
+            "variety": row["name"],
+            "week_start": MARKET_WEEKS[weeks_ago],
+            "weeks_ago": weeks_ago,
+            "lkr_price_per_kg": row["prices"][weeks_ago],
+        }
+
+    @mcp.tool(name="get_guaranteed_price_context")
+    def get_guaranteed_price_context(variety: str) -> dict:
+        """Government guaranteed (minimum) paddy price for one variety, in LKR per kg."""
+        row = find(variety)
+        return {"variety": row["name"], "guaranteed_lkr_price_per_kg": row["guaranteed"]}
+
+    return mcp
+
+
+async def load_fake_market() -> MarketMCP:
+    """The fake market server's tools and instructions, read by the app's own load_market_mcp."""
+    return await load_market_mcp(fake_market())
