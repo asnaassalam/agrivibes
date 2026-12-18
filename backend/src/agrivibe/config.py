@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr
     pinecone_api_key: SecretStr
 
-    chat_model: str = "openai:gpt-5.6-luna"
+    chat_model: str = "openai:gpt-6-luna"
     embedding_model: str = "text-embedding-3-small"
     embedding_dimension: int = 1536
 
@@ -36,7 +36,9 @@ class Settings(BaseSettings):
 
     # The FieldSat MCP server from Level 6 Lesson 3. Port 8001, because this app uses 8000.
     fieldsat_url: str = "http://127.0.0.1:8001/mcp"
-
+    # The Market MCP server. Port 8002.
+    market_mcp_url: str = "http://127.0.0.1:8002/mcp"
+    
     cors_origins: list[str] = ["http://localhost:3000"]
 
     # Langfuse tracing. Optional: with no keys the app runs without it.
@@ -59,4 +61,4 @@ class Settings(BaseSettings):
     max_tool_calls: int = 10
 
     # Lesson 3: the LLM-as-judge used by evals/ and post-deployment evaluation. Pin it; change it on purpose.
-    judge_model: str = "openai:gpt-5.6-luna"
+    judge_model: str = "openai:gpt-6.1-terra"
