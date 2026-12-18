@@ -35,6 +35,9 @@ async def test_input_schemas_carry_descriptions_and_validation_rules() -> None:
     assert price.input_schema["properties"]["weeks_ago"]["description"]
     assert guaranteed.input_schema["properties"]["variety"]["description"]
     assert guaranteed.input_schema["required"] == ["variety"]
+    description = " ".join((guaranteed.description or "").split())
+    assert "only when the farmer explicitly asks" in description
+    assert "Do not call it for a question only about the weekly market price" in description
 
 
 async def test_server_instructions_say_never_to_invent_a_price() -> None:

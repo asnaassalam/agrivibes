@@ -2,13 +2,13 @@
 
 Chosen from what AgriVibe can do, not from a library's feature list:
 
-| Capability                     | Threat (OWASP LLM Top 10 2025) | Guardrail here                     | Kind          |
-|--------------------------------|--------------------------------|------------------------------------|---------------|
-| Free-text chat                 | LLM01 direct injection, abuse  | InputModeration                    | model-based   |
-| Farmers type phone numbers     | LLM02 sensitive info           | PIIMiddleware + Langfuse mask       | deterministic |
-| Reads FieldSat output          | LLM01 indirect injection       | ToolOutputFence                    | deterministic |
-| Orchestrator can loop          | LLM10 unbounded consumption    | Model/ToolCallLimitMiddleware      | deterministic |
-| Gives fertiliser advice        | LLM09 misinformation           | DoseRangeCheck (+ evals)           | deterministic |
+| Capability                       | Threat (OWASP LLM Top 10 2025)  | Guardrail here                     | Kind          |
+|----------------------------------|---------------------------------|------------------------------------|---------------|
+| Free-text chat                   | LLM01 direct injection, abuse   | InputModeration                    | model-based   |
+| Farmers type phone numbers       | LLM02 sensitive info            | PIIMiddleware + Langfuse mask       | deterministic |
+| Reads FieldSat and Market output | LLM01 indirect injection        | ToolOutputFence                    | deterministic |
+| Orchestrator can loop            | LLM10 unbounded consumption     | Model/ToolCallLimitMiddleware      | deterministic |
+| Gives fertiliser advice          | LLM09 misinformation            | DoseRangeCheck (+ evals)           | deterministic |
 
 Every guardrail that fires calls `record(...)`. ChatService turns those records into Langfuse scores, so the
 trigger rate is something you can chart in production.
@@ -112,7 +112,7 @@ class InputModeration(AgentMiddleware):
 class ToolOutputFence(AgentMiddleware):
     """Retrieval/tool output, deterministic: tool output is data, never instructions.
 
-    Runs around every FieldSat call of a specialist. It removes instruction-like text from string fields of the
+    Runs around every tool call of a specialist (FieldSat or Market). It removes instruction-like text from string fields of the
     reply (the structured data the Advisory Agent will read) and labels the text the specialist's model reads.
     """
 
@@ -203,7 +203,7 @@ def orchestrator_guardrails(settings, moderate: Callable[[str], Awaitable[bool]]
 
 
 def specialist_guardrails(settings) -> list[AgentMiddleware]:
-    """Around the Weather and Farm Context agents' FieldSat calls. The error counter is always on."""
+    """Around the Weather and Farm Context and Market agents' MCP calls. The error counter is always on."""
     return ([ToolOutputFence()] if settings.guardrails else []) + [ToolErrorCounter()]
 
 

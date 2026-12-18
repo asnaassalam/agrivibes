@@ -1,14 +1,18 @@
-"""The FieldSat MCP server's tools, loaded as LangChain tools, and its instructions for using them.
+"""FieldSat and optional Market MCP tools, loaded as LangChain tools.
 
 FieldSat (built in Level 6 Lesson 3) runs as its own process. This app never imports
 its code: it asks the server which tools it has, over MCP, when the app starts.
+Market MCP support is my optional extension to the original FieldSat integration. The
+Market server also runs as a separate process, but the app can start without it and
+tells the market agent when price data is unavailable.
 
 How to use the tools (which one to call first, what each argument means) is the server's
 business, because only the server knows when its tools change. So the agents' own prompts
 never describe the tools: each tool's description and argument schema come from the server,
-and the server's instructions are added to the prompt of every agent that uses FieldSat.
+and the server's instructions are added to the prompt of every agent that uses it.
 """
 
+import logging
 import warnings
 from dataclasses import dataclass
 from typing import cast
@@ -20,7 +24,12 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")  # langchain.mcp is marked beta; the warning is expected
     from langchain.mcp import MCPAdapter
 
+
 START_FIELDSAT = "uv run fieldsat --demo --transport http --port 8001"
+START_MARKET_MCP = "uv run uvicorn market_mcp.asgi:app --port 8002"
+MARKET_UNAVAILABLE = "Price information is not available right now."
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -37,6 +46,31 @@ class FieldSat:
         return (
             f"{system_prompt}\n\n"
             "The FieldSat server's instructions for its tools (you may have only some of them):\n"
+            f"{self.instructions}"
+        )
+
+
+@dataclass
+class MarketMCP:
+    """Market tools and instructions, or an unavailable state if connection failed."""
+
+    tools: list[BaseTool]
+    instructions: str
+    unavailable_reason: str | None = None
+
+    def prompt(self, system_prompt: str) -> str:
+        """Adds market-server instructions or its unavailable state to an agent prompt."""
+        if self.unavailable_reason:
+            return (
+                f"{system_prompt}\n\n"
+                "Market price data is unavailable. Do not provide, estimate, or infer any numeric prices. "
+                f'Tell the user exactly: "{MARKET_UNAVAILABLE}"'
+            )
+        if not self.instructions:
+            return system_prompt
+        return (
+            f"{system_prompt}\n\n"
+            "The Market MCP server's instructions for its tools (you may have only some of them):\n"
             f"{self.instructions}"
         )
 
@@ -69,6 +103,35 @@ async def load_fieldsat(url: str | FastMCP) -> FieldSat:
             f"Could not reach the FieldSat MCP server at {url}. "
             f"Start it from your Level 6 Lesson 3 repo with: {START_FIELDSAT}"
         ) from error
+
+
+async def load_market_mcp(url: str | FastMCP) -> MarketMCP:
+    """Connects to the Market MCP server and reads its tools and its instructions.
+
+    The tools remember where the server is, so they still work after this function
+    returns: each call opens a session, runs the tool on the server and closes it.
+
+    Args:
+        url: The server's Streamable HTTP endpoint, for example http://127.0.0.1:8002/mcp.
+            Tests pass a FastMCP server instead, which is reached in memory.
+
+    Returns:
+        The server's tools (get_market_price_context and get_guaranteed_price_context)
+        and the instructions it sent when the session started.
+
+    If the server cannot be reached, returns an unavailable state so the rest of the
+    application can continue without market prices.
+    """
+    try:
+        async with MCPAdapter(url) as adapter:
+            tools = await adapter.list_tools()
+            # Sent once, when the session starts, so it is read while still connected.
+            client = cast(Client, adapter.client)  # one server gives one client, never a ClientGroup
+            return MarketMCP(tools=tools, instructions=client.instructions or "")
+    except Exception as error: # noqa: BLE001
+        reason = (MARKET_UNAVAILABLE)
+        logger.warning("%s (%s)", reason, error)
+        return MarketMCP(tools=[], instructions="", unavailable_reason=reason)
 
 
 def pick_tools(tools: list[BaseTool], *names: str) -> list[BaseTool]:

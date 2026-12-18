@@ -15,6 +15,8 @@ from langgraph.types import Command
 
 from agrivibe.agents.fieldsat import FieldContext
 from agrivibe.agents.orchestrator.memory import AgriVibeState, FarmerContext, Finding, Requirements
+from agrivibe.core.guardrails import record
+from agrivibe.core.mcp import MARKET_UNAVAILABLE
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +79,7 @@ def save_requirements(
     })
 
 
-def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, advisory_agent) -> list[BaseTool]:
+def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, advisory_agent, market_agent=None) -> list[BaseTool]:
     """Wraps each specialist agent as a tool for the orchestrator.
 
     The docstrings below are what the orchestrator reads when it decides whom to call.
@@ -89,7 +91,9 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
         farm_context_agent: Built by build_farm_context_agent.
         knowledge_agent: Built by build_fieldoracle_agent, without a checkpointer.
         advisory_agent: Built by build_advisory_agent.
-
+        market_agent: Built by build_market_agent, or None if the Market MCP server is unavailable.
+            When None, ask_market_agent records the fixed unavailable message.
+                   
     Returns:
         ask_weather_agent, ask_farm_context_agent, ask_knowledge_agent and ask_advisory_agent.
     """
@@ -166,16 +170,25 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
     # return_direct: the Advisory Agent's answer is the reply. The orchestrator does not reword it.
     @tool(parse_docstring=True, return_direct=True)
     async def ask_advisory_agent(decision: str, runtime: ToolRuntime[FarmerContext, AgriVibeState]) -> str:
-        """Ask the Advisory Agent for the final recommendation on a decision, such as whether to spray or fertilise this week.
+        """Ask the Advisory Agent for a final recommendation, such as whether to spray, fertilise, or sell paddy now versus wait.
 
-        Call it last and on its own, after the specialists the decision needs. It reads their findings
-        from central memory, and its answer goes straight to the farmer.
+        Call it last, after gathering the evidence the decision needs. For a sell-or-wait
+        decision, first call ask_market_agent for price evidence and ask_weather_agent for
+        weather evidence. Do not call it without market price evidence. Its answer goes
+        straight to the farmer.
 
         Args:
-            decision: The decision in one sentence, for example "Should the farmer spray fungicide this week?"
-        """
+            decision: The decision in one sentence, for example "Should the farmer spray fungicide this week?" 
+            or "Should I sell my Nadu paddy now or wait?"
+        """ 
         # The Advisory Agent has no tools: every finding in central memory goes into its message.
         findings = runtime.state.get("findings") or {}
+        market_finding = findings.get("market")
+        if market_finding:
+            market_data = market_finding.get("data") or {}
+            if market_data.get("available") is False:
+                return MARKET_UNAVAILABLE
+                
         evidence = "\n\n".join(f"{name}:\n{as_text(finding)}" for name, finding in findings.items())
         task = brief(
             f"Decision to make: {decision}\n\nEvidence:\n{evidence or 'None. No specialist was asked.'}",
@@ -186,6 +199,42 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
             return result["messages"][-1].text
         except Exception as error:
             logger.exception("%s failed", advisory_agent.name)
-            return failed(error)["summary"]
+            return failed(error)["summary"]    
+    
+    
+    @tool(parse_docstring=True)
+    async def ask_market_agent(question: str, runtime: ToolRuntime[FarmerContext, AgriVibeState]) -> Command:    
+        """Ask the Market Agent for a paddy price in LKR per kg.
 
-    return [ask_weather_agent, ask_farm_context_agent, ask_knowledge_agent, ask_advisory_agent]
+        Use it for price questions and for the price evidence in sell-or-wait questions.
+        Ask only for the weekly price unless the farmer explicitly asks for the
+        guaranteed price, or the question is sell-or-wait.
+
+        Args:
+            question: The farmer's market question, including the paddy variety and time period.
+        """
+        if market_agent is None:
+            record("market_unavailable", "market server not connected")
+            finding = Finding(summary=MARKET_UNAVAILABLE, data={"available": False})
+            return save_finding("market", finding, runtime) 
+        
+        task = brief(question, runtime.state.get("requirements"))
+        
+        try:
+            result = await market_agent.ainvoke({"messages": [{"role": "user", "content": task}]})
+            summary = result["messages"][-1].text
+            results = [
+                message.artifact["structured_content"]
+                for message in result["messages"]
+                if isinstance(message, ToolMessage)
+                and isinstance(message.artifact, dict)
+                and "structured_content" in message.artifact
+            ]
+            finding = Finding(summary=summary, data={"results": results})
+        except Exception:
+            logger.exception("%s failed", market_agent.name) 
+            finding = Finding(summary=MARKET_UNAVAILABLE, data={"available": False})
+            
+        return save_finding("market", finding, runtime)    
+       
+    return [ask_weather_agent, ask_farm_context_agent, ask_knowledge_agent, ask_advisory_agent, ask_market_agent]

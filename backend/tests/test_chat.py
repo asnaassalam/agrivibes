@@ -7,6 +7,7 @@ from langgraph.store.memory import InMemoryStore
 from agrivibe.agents.advisory import build_advisory_agent
 from agrivibe.agents.farm_context import build_farm_context_agent
 from agrivibe.agents.fieldoracle import build_fieldoracle_agent
+from agrivibe.agents.market import build_market_agent
 from agrivibe.agents.orchestrator import build_orchestrator
 from agrivibe.agents.weather import build_weather_agent
 from agrivibe.core.guardrails import advisory_guardrails, orchestrator_guardrails, specialist_guardrails
@@ -14,7 +15,7 @@ from agrivibe.dependencies import get_chat_service
 from agrivibe.main import app
 from agrivibe.service.chatting import ChatService
 from tests.conftest import upload
-from tests.fakes import ScriptedChatModel, load_fake_fieldsat
+from tests.fakes import ScriptedChatModel, load_fake_fieldsat, load_fake_market
 
 MINNERIYA = "SL-PADDY-MINNERIYA"
 REQUIREMENTS = {"field_id": MINNERIYA, "crop": "paddy", "problem": "is the field stressed", "timeframe": "now"}
@@ -27,7 +28,7 @@ def calls(*tool_calls):
     )
 
 
-def use_orchestrator(vector_store, settings=None, moderate=None, **replies):
+def use_orchestrator(vector_store, settings=None, moderate=None, market_up=True, **replies):
     """Builds the real agents, each with a scripted model, and puts them behind POST /chat.
 
     Pass `settings` to add the guardrails those settings ask for (Lesson 3), and `moderate`
@@ -36,10 +37,12 @@ def use_orchestrator(vector_store, settings=None, moderate=None, **replies):
     Returns the orchestrator and the scripted models by name, so a test can read what
     each model was sent.
     """
-    names = ["orchestrator", "weather", "farm_context", "knowledge", "advisory"]
+    names = ["orchestrator", "weather", "farm_context", "knowledge", "advisory", "market"]
     models = {name: ScriptedChatModel(replies=list(replies.get(name, []))) for name in names}
     fieldsat = asyncio.run(load_fake_fieldsat())
     specialist_guards = specialist_guardrails(settings) if settings else []
+    market = asyncio.run(load_fake_market())
+    market_agent = build_market_agent(models["market"], market, specialist_guards) if market_up else None
     agent = build_orchestrator(
         models["orchestrator"],
         fieldsat,
@@ -47,6 +50,7 @@ def use_orchestrator(vector_store, settings=None, moderate=None, **replies):
         build_farm_context_agent(models["farm_context"], fieldsat, specialist_guards),
         build_fieldoracle_agent(models["knowledge"], vector_store),
         build_advisory_agent(models["advisory"], advisory_guardrails(settings) if settings else []),
+        market_agent=market_agent,
         checkpointer=InMemorySaver(),
         store=InMemoryStore(),
         guardrails=orchestrator_guardrails(settings, moderate) if settings else [],

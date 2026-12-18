@@ -86,11 +86,11 @@ def register_market_price_tools(mcp: FastMCP, provider: PriceRowEvidenceProvider
     ) -> GuaranteedPrice:
         """Government guaranteed (minimum) paddy price for one variety, in LKR per kg.
 
-        Use this to compare the market price with the guaranteed floor, for example when a
-        farmer asks whether to sell or wait. It needs the variety. It takes no week: it
-        returns the latest guaranteed price in the data, one figure per variety. The data
-        is a small sample; check the season before relying on it. For the weekly market
-        price use get_market_price_context.
+        Call this only when the farmer explicitly asks for the guaranteed price or asks
+        whether to sell or wait. Do not call it for a question only about the weekly market
+        price. It needs the variety and takes no week: it returns the latest guaranteed
+        price in the data, one figure per variety. The data is a small sample; check the
+        season before relying on it. For weekly market prices, use get_market_price_context.
         """
 
         try:
