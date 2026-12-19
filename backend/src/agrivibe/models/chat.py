@@ -57,6 +57,10 @@ class ChatResponse(BaseModel):
         default_factory=list,
         description="Guardrails that fired on this turn, and tool_error when a tool failed (Lesson 3).",
     )
+    missing: list[str] = Field(
+        default_factory=list,
+        description="The specialists that failed or timed out on this turn, for example [\"farm_context\"]. Empty when all worked.",
+    )
 
 
 class FeedbackRequest(BaseModel):
