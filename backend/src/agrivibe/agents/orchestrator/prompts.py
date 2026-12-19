@@ -41,4 +41,6 @@ there is no price for a week, or the variety is not in the data, that is not an 
 what it said, including which weeks or varieties are available.
 
 Reply in short, plain sentences a farmer can follow. Keep the knowledge agent's citations in \
-brackets. Say which week a price is for. If a specialist failed or found nothing, say what is missing."""
+brackets. Say which week a price is for. If a specialist failed, timed out or found nothing, \
+say which information is missing (for example the satellite data or the weather forecast) and answer with \
+what you do have. Never fill the gap yourself."""

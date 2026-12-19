@@ -6,6 +6,7 @@ memory.py): they read the saved requirements into the specialist's task and writ
 specialist's report to the findings.
 """
 
+import asyncio
 import json
 import logging
 
@@ -19,6 +20,36 @@ from agrivibe.core.guardrails import record
 from agrivibe.core.mcp import MARKET_UNAVAILABLE
 
 logger = logging.getLogger(__name__)
+
+# What the farmer reads when a specialist's information is missing, by the specialist's name.
+SPECIALIST_LABELS = {
+    "weather": "Weather",
+    "farm_context": "Satellite",
+    "knowledge": "Knowledge base",
+    "market": "Price",
+    "advisory": "Recommendation",
+}
+
+
+def timed_out(name: str, timeout_s: float) -> Finding:
+    """The finding for a specialist that took longer than SPECIALIST_TIMEOUT_S. Records it, so /chat can list it in missing []."""
+    logger.warning("%s agent timed out after %g s", name, timeout_s)
+    record("specialist_timeout", name)
+    return Finding(summary=f"{SPECIALIST_LABELS.get(name, name)} information is not available right now: it took too long.", data={})
+
+
+def failed_tools(messages: list, harmless: tuple[str, ...] = ()) -> list[str]:
+    """Names the tools whose last call in a specialist's run ended in an error.
+
+    A tool that failed once and then worked on a retry is not listed. An error whose text contains one of
+    `harmless` (for example the market's NO_DATA_FOR_WEEK, which is an answer and not an outage) is not listed either.
+    """
+    last_failed: dict[str, bool] = {}
+    for message in messages:
+        if isinstance(message, ToolMessage):
+            bad = message.status == "error" and not any(code in message.text for code in harmless)
+            last_failed[message.name or message.tool_call_id] = bad
+    return [name for name, bad in last_failed.items() if bad]
 
 
 def brief(task: str, requirements: Requirements | None) -> str:
@@ -79,7 +110,8 @@ def save_requirements(
     })
 
 
-def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, advisory_agent, market_agent=None) -> list[BaseTool]:
+def make_specialist_tools(
+    weather_agent, farm_context_agent, knowledge_agent, advisory_agent, market_agent=None, timeout_s: float = 30.0) -> list[BaseTool]:
     """Wraps each specialist agent as a tool for the orchestrator.
 
     The docstrings below are what the orchestrator reads when it decides whom to call.
@@ -93,9 +125,11 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
         advisory_agent: Built by build_advisory_agent.
         market_agent: Built by build_market_agent, or None if the Market MCP server is unavailable.
             When None, ask_market_agent records the fixed unavailable message.
+        timeout_s: How long each specialist may take, in seconds (SPECIALIST_TIMEOUT_S). After that the
+            orchestrator carries on without it and /chat lists it in `missing`.
                    
     Returns:
-        ask_weather_agent, ask_farm_context_agent, ask_knowledge_agent and ask_advisory_agent.
+        ask_weather_agent, ask_farm_context_agent, ask_knowledge_agent, ask_advisory_agent and ask_market_agent.
     """
 
     async def ask_fieldsat_agent(agent, name: str, task: str, runtime: ToolRuntime[FarmerContext, AgriVibeState]):
@@ -105,14 +139,22 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
             finding = Finding(summary="No field is saved yet. Call save_requirements first.", data={})
             return save_finding(name, finding, runtime)
         try:
-            result = await agent.ainvoke(
-                {"messages": [{"role": "user", "content": brief(task, requirements)}]},
-                context=FieldContext(field_id=requirements["field_id"]),
+            result = await asyncio.wait_for(
+                agent.ainvoke(
+                    {"messages": [{"role": "user", "content": brief(task, requirements)}]},
+                    context=FieldContext(field_id=requirements["field_id"]),
+                ),
+                timeout=timeout_s,
             )
             report = result["structured_response"]  # a FieldReport
             finding = Finding(summary=report.summary, data=report.data or {})
+            if failed_tools(result["messages"]):  # FieldSat was down or errored: the specialist said so, but it is missing
+                record("specialist_failed", name)
+        except TimeoutError:
+            finding = timed_out(name, timeout_s)
         except Exception as error:
             logger.exception("%s failed", agent.name)
+            record("specialist_failed", name)
             finding = failed(error)
         return save_finding(name, finding, runtime)
 
@@ -153,7 +195,9 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
         """
         task = brief(question, runtime.state.get("requirements"))
         try:
-            result = await knowledge_agent.ainvoke({"messages": [{"role": "user", "content": task}]})
+            result = await asyncio.wait_for(
+                knowledge_agent.ainvoke({"messages": [{"role": "user", "content": task}]}), timeout=timeout_s
+            )
             answer = result["structured_response"]  # a CitedAnswer
             # Each sentence followed by the passages it cites, and every cited id once, in order.
             text = " ".join(f"{s.sentence} [{', '.join(s.citations)}]" for s in answer.sentences)
@@ -162,8 +206,11 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
                 summary=text if answer.found and text else "The knowledge base does not cover this.",
                 data={"found": answer.found, "citations": citations},
             )
+        except TimeoutError:
+            finding = timed_out("knowledge", timeout_s)
         except Exception as error:
             logger.exception("%s failed", knowledge_agent.name)
+            record("specialist_failed", "knowledge")
             finding = failed(error)
         return save_finding("knowledge", finding, runtime)
 
@@ -179,7 +226,7 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
 
         Args:
             decision: The decision in one sentence, for example "Should the farmer spray fungicide this week?" 
-            or "Should I sell my Nadu paddy now or wait?"
+                or "Should I sell my Nadu paddy now or wait?"
         """ 
         # The Advisory Agent has no tools: every finding in central memory goes into its message.
         findings = runtime.state.get("findings") or {}
@@ -195,10 +242,15 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
             runtime.state.get("requirements"),
         )
         try:
-            result = await advisory_agent.ainvoke({"messages": [{"role": "user", "content": task}]})
+            result = await asyncio.wait_for(
+                advisory_agent.ainvoke({"messages": [{"role": "user", "content": task}]}), timeout=timeout_s
+            )
             return result["messages"][-1].text
+        except TimeoutError:
+            return timed_out("advisory", timeout_s)["summary"]
         except Exception as error:
             logger.exception("%s failed", advisory_agent.name)
+            record("specialist_failed", "advisory")
             return failed(error)["summary"]    
     
     
@@ -215,13 +267,16 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
         """
         if market_agent is None:
             record("market_unavailable", "market server not connected")
+            record("specialist_failed", "market")
             finding = Finding(summary=MARKET_UNAVAILABLE, data={"available": False})
             return save_finding("market", finding, runtime) 
         
         task = brief(question, runtime.state.get("requirements"))
         
         try:
-            result = await market_agent.ainvoke({"messages": [{"role": "user", "content": task}]})
+            result = await asyncio.wait_for(
+                market_agent.ainvoke({"messages": [{"role": "user", "content": task}]}), timeout=timeout_s
+            )
             summary = result["messages"][-1].text
             results = [
                 message.artifact["structured_content"]
@@ -231,8 +286,16 @@ def make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, ad
                 and "structured_content" in message.artifact
             ]
             finding = Finding(summary=summary, data={"results": results})
+            if failed_tools(result["messages"], harmless=("NO_DATA_FOR_WEEK", "VARIETY_NOT_FOUND")):
+                record("specialist_failed", "market")
+        except TimeoutError:
+            # Same finding as "market off", so the advisory guard (available is False) still stops a sell-or-wait verdict.
+            logger.warning("market agent timed out after %g s", timeout_s)
+            record("specialist_timeout", "market")
+            finding = Finding(summary=MARKET_UNAVAILABLE, data={"available": False})
         except Exception:
             logger.exception("%s failed", market_agent.name) 
+            record("specialist_failed", "market")
             finding = Finding(summary=MARKET_UNAVAILABLE, data={"available": False})
             
         return save_finding("market", finding, runtime)    

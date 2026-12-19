@@ -19,7 +19,8 @@ def build_orchestrator(
     checkpointer: Checkpointer = None,
     store: BaseStore | None = None,
     guardrails=(),
-    market_agent=None
+    market_agent=None,
+    specialist_timeout_s: float = 30.0,
 ):
     """Builds the orchestrator: the one agent the farmer talks to.
 
@@ -40,14 +41,16 @@ def build_orchestrator(
         guardrails: Middleware that runs before the rest (Lesson 3): moderation, PII redaction, call limits.
         market_agent: Built by build_market_agent, or None when the Market MCP server is unavailable.
             when None, the market tool records the fixed unavailable message.
-  
+        specialist_timeout_s: How long each specialist may take, in seconds. 
+            Longer and it is skipped for the turn
+        
     Returns:
         A compiled agent graph. Run it with `ainvoke`, a `thread_id` and a `FarmerContext`.
     """
     tools = [
         *pick_tools(fieldsat.tools, "list_fields"),
         save_requirements,
-        *make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, advisory_agent, market_agent),
+        *make_specialist_tools(weather_agent, farm_context_agent, knowledge_agent, advisory_agent, market_agent, specialist_timeout_s),
     ]
     return create_agent(
         model,

@@ -9,6 +9,12 @@ from agrivibe.core.tracing import Observability, run_config
 from agrivibe.models.chat import ChatResponse
 from agrivibe.service.answering import current_turn
 
+MISSING_EVENTS = {"specialist_timeout", "specialist_failed"}
+
+
+def missing_specialists(events: list[tuple[str, str]]) -> list[str]:
+    """Names the specialists that failed or timed out this turn, from the guardrail events. Empty when all worked."""
+    return sorted({detail for name, detail in events if name in MISSING_EVENTS})
 
 def tools_called(messages: list[BaseMessage]) -> list[str]:
     """Lists the tools the orchestrator called, in order.
@@ -81,4 +87,5 @@ class ChatService:
             findings=result.get("findings") or {},
             trace_id=trace_id,
             guardrails=sorted({name for name, _ in events}),
+            missing=missing_specialists(events),
         )
