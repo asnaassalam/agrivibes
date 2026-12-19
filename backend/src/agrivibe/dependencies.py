@@ -4,6 +4,7 @@ Everything is created once and reused (lru_cache). Tests replace these
 functions with fakes through app.dependency_overrides.
 """
 
+from dataclasses import replace
 from functools import lru_cache
 
 from fastapi import Request
@@ -25,6 +26,7 @@ from agrivibe.agents.orchestrator.prompts import SYSTEM_PROMPT as ORCHESTRATOR_P
 from agrivibe.agents.weather import build_weather_agent
 from agrivibe.agents.weather.prompts import SYSTEM_PROMPT as WEATHER_PROMPT
 from agrivibe.config import Settings
+from agrivibe.core.cache import ToolCache, cached
 from agrivibe.core.guardrails import (
     advisory_guardrails,
     openai_moderation,
@@ -113,6 +115,10 @@ def build_chat_service(settings: Settings, fieldsat: FieldSat, market: MarketMCP
         The service behind POST /chat.
     """
     model = create_chat_model(settings)
+        # Case 2: one cache for every read-only MCP tool (FieldSat and Market). Failed calls are never stored.
+    cache = ToolCache(settings.tool_cache_ttl_s)
+    fieldsat = replace(fieldsat, tools=[cached(tool, cache) for tool in fieldsat.tools])
+    market = replace(market, tools=[cached(tool, cache) for tool in market.tools])
     # Lesson 3: the guardrails each agent needs (core/guardrails.py). GUARDRAILS=false leaves only the error counter.
     specialist_guards = specialist_guardrails(settings)   
     weather_agent = build_weather_agent(
@@ -154,7 +160,8 @@ def build_chat_service(settings: Settings, fieldsat: FieldSat, market: MarketMCP
             openai_moderation(settings.openai_api_key.get_secret_value(), settings.moderation_model)
             if settings.moderation else None,
         ), *prompt_tracing(settings, "agrivibe-orchestrator", fieldsat.prompt(ORCHESTRATOR_PROMPT))],
-        market_agent=market_agent
+        market_agent=market_agent,
+        specialist_timeout_s=settings.specialist_timeout_s,
     )
     tags = [f"guardrails:{'on' if settings.guardrails else 'off'}"]
     return ChatService(orchestrator, observability=get_observability(), tags=tags)
