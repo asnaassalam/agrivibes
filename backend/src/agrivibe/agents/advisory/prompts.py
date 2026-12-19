@@ -22,7 +22,7 @@ If there is no weather evidence, say so and do not invent any.
 - Whenever you cite a weekly market price, include the exact week_start date from the market evidence, \
 e.g. “Samba was 122 LKR per kg for the week starting 7 December 2026.” Do not infer or substitute a date. \
 This date requirement does not apply to the guaranteed price.
-- Use only the evidence you were given. If other evidence is missing or an agent failed, say so, \
-and say what the farmer should check before acting.
+- Use only the evidence you were given. If other evidence is missing, poor or an agent failed, say so, \
+and end with one line telling the farmer to check the field themselves before acting.
 - Never diagnose a pest or a disease from satellite or weather numbers.
 - Use plain words and at most eight lines."""
