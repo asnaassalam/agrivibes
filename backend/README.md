@@ -43,6 +43,17 @@ terminal, start it before you start this app:
 uv run fieldsat --demo --transport http --port 8001
 ```
 
+The multi-agent chat can also use the Market MCP server (Case 1). In the `market-mcp` folder,
+in a third terminal:
+ 
+```bash
+uv run uvicorn market_mcp.asgi:app --port 8002
+```
+ 
+The backend reads its address from `MARKET_MCP_URL` (default `http://127.0.0.1:8002/mcp`). The market
+server is optional: if it is not running, the backend still starts, and a price question answers
+"Price information is not available right now."
+
 The code is a package, `agrivibe`, in `src/`. `uv sync` installs it into `.venv` in
 editable mode, so `import agrivibe` works from anywhere and your edits apply without a
 reinstall.
@@ -555,6 +566,83 @@ LANGFUSE_SECRET_KEY=sk-lf-...
 
 Send a `POST /chat` and open the trace in Langfuse's Tracing page. The Sessions page shows
 each conversation, turn by turn.
+
+### Step 15 · The Market Agent (Case 1)
+ 
+Farmers asked about prices and the system had no price source. This step adds a fifth
+specialist and a new MCP server for it. The design, alternatives and trade-offs are in
+`../docs/extension.md`.
+ 
+- **`market-mcp/`** is a separate FastMCP server with two read-only tools,
+  `get_market_price_context(variety, weeks_ago=0)` and `get_guaranteed_price_context(variety)`, over a
+  made-up weekly price file. It has its own README. The backend reaches it over HTTP at
+  `MARKET_MCP_URL`, because the two run in separate containers and stdio cannot cross containers.
+- `core/mcp.py`: `MarketMCP` and `load_market_mcp` load the market tools at startup. Unlike
+  FieldSat, the market is optional: if the server is unreachable, the backend still starts and
+  `ask_market_agent` uses a fixed message.
+- `agents/market/`: the Market Agent. It has only the market tools and returns a short
+  `Finding`, the same shape as the other specialists.
+- `agents/orchestrator/tools.py`: the `ask_market_agent` tool. When there are no market tools it
+  returns "Price information is not available right now." with `data={"available": False}` and makes
+  no model call.
+- Routing, in the orchestrator prompt: a price question goes to the Market Agent only. A sell-or-wait
+  question goes to the Market and Weather Agents, then the Advisory Agent. If the farmer has not
+  said the variety, the orchestrator asks first, and it never guesses a price.
+- `ask_advisory_agent` returns the same unavailable message, without calling the Advisory Agent,
+  when the market finding says `available: False`. So with the market off there is no sell-or-wait
+  verdict. The Advisory prompt asks for one market reason and one weather reason.
+- `compose.yaml` has a `market` service with a health check and no published port. The backend gets
+  `MARKET_MCP_URL: http://market:8002/mcp`, and the dependency on the market is `required: false`.
+ 
+Tests: `tests/test_market.py` (fake market tools, including the market-off and no-data paths).
+Evals: the 13 items tagged `market` in `evals/golden.jsonl`:
+ 
+```bash
+uv run python -m evals.run_evals --set market --runs 2 --no-langfuse --no-pinecone
+```
+ 
+### Step 16 · Slow and broken tools (Case 2)
+ 
+A slow or broken specialist used to stall the whole answer, and every repeated question called the
+same tools again. This step adds a time limit, a `missing` list and a cache.
+ 
+- **Settings** (`config.py`): `SPECIALIST_TIMEOUT_S` (default 30, must be greater than 0) and
+  `TOOL_CACHE_TTL_S` (default 300, 0 switches the cache off, must be 0 or more). An invalid value
+  stops the app at startup with a message that names the setting.
+- **Time limit per specialist** (`agents/orchestrator/tools.py`): each specialist call runs inside
+  `asyncio.wait_for`. On a timeout the specialist returns a finding that says the information took too
+  long, the orchestrator carries on with the others, and the event `specialist_timeout` is recorded.
+  A market timeout returns `available: False`, so the Advisory guard from Step 15 still holds.
+- **Failed tools:** if a specialist's last tool message is an error (`failed_tools`), the event
+  `specialist_failed` is recorded. A harmless answer such as "no data for that week" is not counted.
+- **The `missing` list** (`service/chatting.py`, `models/chat.py`): the specialists named in
+  those two events, sorted and without repeats. The orchestrator prompt tells the model to say which
+  information is missing and never to fill the gap itself.
+- **Cache** (`core/cache.py`): `ToolCache` and `cached(tool, cache)` wrap each FieldSat and
+  market tool in `dependencies.py`. The key is the tool name plus its inputs. A result is stored only
+  after a successful call, so failed calls are never cached. A hit is recorded as `tool_cache_hit`.
+  The cache lives in process memory, which is why the app runs one worker.
+- The four events (`specialist_timeout`, `specialist_failed`, `tool_cache_hit`, `tool_errors`) reach
+  Langfuse as scores on the trace.
+ 
+To try it, start FieldSat in demo mode and the backend with a short limit:
+ 
+```bash
+uv run fieldsat --demo --transport http --port 8001          # in the fieldsat folder
+SPECIALIST_TIMEOUT_S=8 uv run fastapi dev                    # macOS and Linux
+$env:SPECIALIST_TIMEOUT_S="8"; uv run fastapi dev            # Windows PowerShell
+```
+ 
+Then send `POST /chat` with the message "How is my field SL-PADDY-SLOW doing?": the slow specialist
+is cut off at 8 s and `missing` is `["farm_context"]`.
+ 
+Tests: `tests/test_slow_tools.py` (settings, a slow specialist, a crashing specialist, a failing
+tool, the market off, and the cache: a hit, a miss, a failed call, expiry with a fake clock, TTL 0).
+Evals: the 8 items tagged `case-2`:
+ 
+```bash
+uv run python -m evals.run_evals --set case-2 --runs 2 --no-langfuse --no-pinecone
+```
 
 ## Using it from the AgriVibe frontend
 
