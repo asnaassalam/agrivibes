@@ -9,7 +9,7 @@ questions for a variety such as Nadu or Samba:
 | tool | `get_guaranteed_price_context` | The government guaranteed paddy price, in LKR per kg |
 
 Both tools are read-only. They report numbers from the data file. They do not forecast and they
-do not say whether to sell: that judgement belongs to the Advisory Agent.
+do not say whether to sell: that judgement belongs to the Advisory Agent. The guaranteed-price tool says in its description that it is called only when the farmer asks for the guaranteed price, so a plain price question does not pull it in.
 
 > **The weekly prices are made up.** They come from a small sample file
 > (`src/market_mcp/data/madeup_prices.csv`) written for this project, not from a market source.
