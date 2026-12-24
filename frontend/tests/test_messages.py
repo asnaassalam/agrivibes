@@ -48,6 +48,22 @@ def test_the_trace_nests_every_step_and_flags_the_specialist_that_had_no_data():
     assert steps[1]["content"] == "SL-PADDY-SAT-FAIL · paddy · stress · now"
 
 
+def test_market_agent_is_labeled_and_included_in_the_agent_count():
+    turn = TURN.model_copy(update={
+        "tools_called": [*TURN.tools_called, "ask_market_agent"],
+        "findings": {
+            **TURN.findings,
+            "market": Finding(summary="Nadu is 111 LKR per kg.", data={"results": []}),
+        },
+    })
+
+    parent, *steps = messages.trace(turn, 5)
+
+    assert parent["metadata"]["title"] == "Worked with 4 agents"
+    assert steps[-1]["metadata"]["title"] == "Market agent"
+    assert steps[-1]["content"] == "Nadu is 111 LKR per kg."
+
+
 def test_a_turn_with_no_tools_has_no_trace():
     assert messages.trace(Turn(message="Thanks", answer="You're welcome.", tools_called=[]), 0) == []
 
